@@ -18,7 +18,7 @@ import { useTouchInterceptor } from './useTouchInterceptor';
 export type ScrollSource = 'touch' | 'mouse';
 
 type PaginationSide = 'left' | 'right' | 'up' | 'down';
-type PaginationMode = 'pan' | 'page' | 'section';
+type PaginationMode = 'click' | 'pan' | 'page' | 'section';
 
 const swapLeftRight = (side: PaginationSide) => {
   if (side === 'left') return 'right';
@@ -131,6 +131,10 @@ export const viewPagination = (
     side = swapLeftRight(side);
   }
   if (renderer.scrolled) {
+    // A click is a page-turn gesture in paginated mode, but in continuous
+    // scrolling it must not turn into a viewport-sized scroll jump.
+    if (mode === 'click') return;
+
     // `renderer.size` is already the visible content height: in scrolled mode the
     // scroll container is inset by the header/footer (parent padding), so `size`
     // shrinks when they're shown. Subtracting their heights again here would
@@ -279,7 +283,7 @@ export const usePagination = (
                 return;
               }
 
-              viewPagination(viewRef.current, viewSettings, side);
+              viewPagination(viewRef.current, viewSettings, side, 'click');
             }
           }
         } else if (
@@ -332,9 +336,9 @@ export const usePagination = (
         const viewSettings = getViewSettings(bookKey);
         if (!viewSettings?.disableClick) {
           if (clientX < leftThreshold) {
-            viewPagination(viewRef.current, viewSettings, 'left');
+            viewPagination(viewRef.current, viewSettings, 'left', 'click');
           } else if (clientX > rightThreshold) {
-            viewPagination(viewRef.current, viewSettings, 'right');
+            viewPagination(viewRef.current, viewSettings, 'right', 'click');
           }
         }
       }

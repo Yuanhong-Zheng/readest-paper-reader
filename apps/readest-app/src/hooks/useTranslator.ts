@@ -17,6 +17,7 @@ export function useTranslator({
   provider = 'deepl',
   sourceLang = 'AUTO',
   targetLang = 'EN',
+  apiKey,
   enablePolishing = true,
   enablePreprocessing = true,
 }: UseTranslatorOptions = {}) {
@@ -100,6 +101,7 @@ export function useTranslator({
           targetLanguage,
           token,
           useCache,
+          apiKey,
         );
 
         await Promise.all(
@@ -157,11 +159,86 @@ export function useTranslator({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedProvider, sourceLang, targetLang, translator, token],
+    [apiKey, selectedProvider, sourceLang, targetLang, translator, token],
+  );
+
+  const translateStream = useCallback(
+    async (
+      input: string,
+      onUpdate: (translation: string) => void,
+      options?: { source?: string; target?: string; useCache?: boolean },
+    ): Promise<string> => {
+      const sourceLanguage = options?.source || sourceLang;
+      const targetLanguage = options?.target || targetLang || getLocale();
+      const useCache = options?.useCache ?? false;
+      const text = enablePreprocessing ? preprocess([input])[0] || '' : input;
+      if (!text.trim()) return text;
+
+      const cachedTranslation = await getFromCache(
+        text,
+        sourceLanguage,
+        targetLanguage,
+        selectedProvider,
+      );
+      if (cachedTranslation) {
+        onUpdate(cachedTranslation);
+        return cachedTranslation;
+      }
+
+      const translator = translators.find((t) => t.name === selectedProvider);
+      if (!translator) {
+        throw new Error(`No translator found for provider: ${selectedProvider}`);
+      }
+
+      setLoading(true);
+      try {
+        const translatedText = translator.translateStream
+          ? await translator.translateStream(
+              text,
+              sourceLanguage,
+              targetLanguage,
+              onUpdate,
+              token,
+              useCache,
+              apiKey,
+            )
+          : (
+              await translator.translate(
+                [text],
+                sourceLanguage,
+                targetLanguage,
+                token,
+                useCache,
+                apiKey,
+              )
+            )[0] || '';
+        if (!translatedText) throw new Error('No translation found');
+
+        const result = enablePolishing
+          ? polish([translatedText], targetLanguage)[0] || translatedText
+          : translatedText;
+        if (result !== translatedText) onUpdate(result);
+        await storeInCache(text, result, sourceLanguage, targetLanguage, selectedProvider);
+        return result;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      apiKey,
+      enablePolishing,
+      enablePreprocessing,
+      selectedProvider,
+      sourceLang,
+      targetLang,
+      token,
+      translators,
+    ],
   );
 
   return {
     translate,
+    translateStream,
     translator,
     translators,
     loading,

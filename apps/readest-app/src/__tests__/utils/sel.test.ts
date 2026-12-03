@@ -430,6 +430,60 @@ describe('sel utilities', () => {
     });
   });
 
+  describe('getContextParagraphText', () => {
+    it("returns the selected text's full paragraph without ruby annotations", async () => {
+      const { getContextParagraphText } = await import('@/utils/sel');
+      const paragraph = document.createElement('p');
+      paragraph.innerHTML = 'The <strong>bright</strong> sun <ruby>rose<rt>rōz</rt></ruby> today.';
+      document.body.appendChild(paragraph);
+
+      const selected = paragraph.querySelector('strong')!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(selected);
+
+      expect(getContextParagraphText(range)).toBe('The bright sun rose today.');
+      document.body.removeChild(paragraph);
+    });
+  });
+
+  describe('getSentenceRangeFromRange', () => {
+    it('returns the full sentence containing the start of a text selection', async () => {
+      const { getSentenceRangeFromRange } = await import('@/utils/sel');
+      const paragraph = document.createElement('p');
+      const text = document.createTextNode(
+        'First sentence. The selected sentence has context. Final sentence.',
+      );
+      paragraph.append(text);
+      document.body.appendChild(paragraph);
+
+      const start = text.data.indexOf('selected');
+      const range = document.createRange();
+      range.setStart(text, start);
+      range.setEnd(text, start + 'selected'.length);
+
+      expect(getSentenceRangeFromRange(range)?.toString()).toBe(
+        'The selected sentence has context.',
+      );
+      document.body.removeChild(paragraph);
+    });
+
+    it('resolves a sentence when the selection starts on an inline element', async () => {
+      const { getSentenceRangeFromRange } = await import('@/utils/sel');
+      const paragraph = document.createElement('p');
+      paragraph.innerHTML = 'The <strong>selected</strong> sentence has context.';
+      document.body.appendChild(paragraph);
+
+      const selected = paragraph.querySelector('strong')!;
+      const range = document.createRange();
+      range.selectNodeContents(selected);
+
+      expect(getSentenceRangeFromRange(range)?.toString()).toBe(
+        'The selected sentence has context.',
+      );
+      document.body.removeChild(paragraph);
+    });
+  });
+
   describe('snapRangeToWords', () => {
     it('should snap start offset to word boundary', async () => {
       const { snapRangeToWords } = await import('@/utils/sel');

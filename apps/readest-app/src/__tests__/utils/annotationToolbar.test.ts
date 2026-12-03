@@ -15,7 +15,7 @@ describe('annotationToolbar helpers', () => {
     expect(ALL_ANNOTATION_TOOL_TYPES).toEqual(annotationToolButtons.map((b) => b.type));
   });
 
-  test('default toolbar is the eight non-share tools in canonical order', () => {
+  test('default toolbar includes the AI tool in canonical order', () => {
     expect(DEFAULT_ANNOTATION_TOOLBAR_ITEMS).toEqual([
       'copy',
       'highlight',
@@ -25,6 +25,7 @@ describe('annotationToolbar helpers', () => {
       'translate',
       'tts',
       'proofread',
+      'ai',
     ]);
     expect(DEFAULT_ANNOTATION_TOOLBAR_ITEMS).not.toContain('share');
   });
@@ -32,6 +33,24 @@ describe('annotationToolbar helpers', () => {
   test('getToolbarToolTypes preserves order and falls back to default when undefined', () => {
     expect(getToolbarToolTypes(undefined, true)).toEqual(DEFAULT_ANNOTATION_TOOLBAR_ITEMS);
     expect(getToolbarToolTypes(['search', 'copy'], true)).toEqual(['search', 'copy']);
+  });
+
+  test('upgrades the pre-AI default toolbar to include the AI tool', () => {
+    expect(
+      getToolbarToolTypes(
+        ['copy', 'highlight', 'annotate', 'search', 'dictionary', 'translate', 'tts', 'proofread'],
+        true,
+      ),
+    ).toEqual(DEFAULT_ANNOTATION_TOOLBAR_ITEMS);
+  });
+
+  test('recognizes the legacy ask-ai toolbar identifier', () => {
+    expect(
+      getToolbarToolTypes(
+        ['copy', 'highlight', 'annotate', 'search', 'dictionary', 'translate', 'ask-ai'] as never,
+        true,
+      ),
+    ).toEqual(['copy', 'highlight', 'annotate', 'search', 'dictionary', 'translate', 'ai']);
   });
 
   test('getToolbarToolTypes drops share when !canShare, keeps it when canShare', () => {
@@ -52,6 +71,7 @@ describe('annotationToolbar helpers', () => {
       'translate',
       'tts',
       'proofread',
+      'ai',
       'share',
     ]);
   });

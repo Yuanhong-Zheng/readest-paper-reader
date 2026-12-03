@@ -16,6 +16,8 @@ export interface FileSelectorOptions {
 export interface SelectedFile {
   // For Web file
   file?: File;
+  /** Explicit metadata title to use instead of the document's embedded title. */
+  titleOverride?: string;
 
   // For Tauri file
   path?: string;

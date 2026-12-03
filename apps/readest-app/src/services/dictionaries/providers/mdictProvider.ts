@@ -63,10 +63,24 @@ export interface CreateMdictProviderArgs {
 // resolver should still try them via `mdd.locateBytes`.
 const IMG_SRC_PROTOCOL_RX = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const SOUND_HREF_RX = /^sound:\/\//i;
+const AUDIO_MIME_TYPES: Record<string, string> = {
+  '.aac': 'audio/aac',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg; codecs=opus',
+  '.wav': 'audio/wav',
+};
 // `entry://word` is the canonical MDict cross-reference. `bword://word` is an
 // alias used by some Babylon-derived dictionaries; both should re-look-up the
 // target headword in the popup.
 const ENTRY_HREF_RX = /^(?:entry|bword):\/\//i;
+
+const getAudioMimeType = (path: string): string | undefined => {
+  const normalized = path.split(/[?#]/, 1)[0]?.toLowerCase() ?? '';
+  const extension = Object.keys(AUDIO_MIME_TYPES).find((ext) => normalized.endsWith(ext));
+  return extension ? AUDIO_MIME_TYPES[extension] : undefined;
+};
 
 /**
  * Resolve `<img src="path">` references in the rendered HTML by reading bytes
@@ -238,6 +252,7 @@ async function wireMdictAudioOnclick(
   container: HTMLElement,
   mdds: MDDInstance[],
   trackedUrls: string[],
+  playAudio: (url: string, path: string) => void,
 ): Promise<void> {
   // Note: we deliberately leave `<script>` tags and other inline `onclick`
   // attributes in place. innerHTML parsing does NOT execute scripts, and
@@ -288,7 +303,11 @@ async function wireMdictAudioOnclick(
                 console.log(
                   `[MDD-AUDIO] HIT path="${path}" mdd[${i}] ${dt}ms bytes=${located.data.byteLength}`,
                 );
-                const blob = new Blob([new Uint8Array(located.data)]);
+                const mimeType = getAudioMimeType(path);
+                const blob = new Blob(
+                  [new Uint8Array(located.data)],
+                  mimeType ? { type: mimeType } : undefined,
+                );
                 url = URL.createObjectURL(blob);
                 trackedUrls.push(url);
                 el.setAttribute('data-mdd-audio', url);
@@ -311,10 +330,7 @@ async function wireMdictAudioOnclick(
         console.log(`[MDD-AUDIO] cache hit key=${key}`);
       }
       if (!url) return;
-      const audio = new Audio(url);
-      audio.play().catch((err) => {
-        console.warn('[MDD-AUDIO] playback failed for key', key, err);
-      });
+      playAudio(url, key);
     });
   }
 }
@@ -324,6 +340,7 @@ function wireMdxAnchors(
   mdds: MDDInstance[],
   trackedUrls: string[],
   onNavigate: ((word: string) => void) | undefined,
+  playAudio: (url: string, path: string) => void,
 ): void {
   const anchors = Array.from(container.querySelectorAll<HTMLAnchorElement>('a[href]'));
   for (const anchor of anchors) {
@@ -359,7 +376,11 @@ function wireMdxAnchors(
             try {
               const located = await mdd.locateBytes(path);
               if (located.data) {
-                const blob = new Blob([new Uint8Array(located.data)]);
+                const mimeType = getAudioMimeType(path);
+                const blob = new Blob(
+                  [new Uint8Array(located.data)],
+                  mimeType ? { type: mimeType } : undefined,
+                );
                 url = URL.createObjectURL(blob);
                 trackedUrls.push(url);
                 anchor.setAttribute('data-mdd-resolved', url);
@@ -371,10 +392,7 @@ function wireMdxAnchors(
           }
         }
         if (!url) return;
-        const audio = new Audio(url);
-        audio.play().catch((err) => {
-          console.warn('Sound playback failed', path, err);
-        });
+        playAudio(url, path);
       });
       continue;
     }
@@ -411,6 +429,37 @@ export const createMdictProvider = ({
   // Loose .css files imported alongside the .mdx/.mdd. Read once at init,
   // injected into every card's shadow root at lookup time.
   let looseStylesheets: string[] = [];
+  // Keep the element alive for the complete playback. WKWebView can stop a
+  // detached `new Audio(url)` once the click handler returns. One active clip
+  // also matches dictionary UI expectations: a new pronunciation stops the old
+  // one instead of layering both clips.
+  let activeAudio: HTMLAudioElement | null = null;
+
+  const playAudio = (url: string, path: string): void => {
+    activeAudio?.pause();
+    const audio = new Audio(url);
+    activeAudio = audio;
+    let failureReported = false;
+
+    const release = () => {
+      if (activeAudio === audio) activeAudio = null;
+    };
+    const reportFailure = (error?: unknown) => {
+      if (failureReported) return;
+      failureReported = true;
+      release();
+      console.warn('Sound playback failed', path, error);
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        timeout: 4000,
+        message: _('Unable to play this dictionary audio.'),
+      });
+    };
+
+    audio.addEventListener('ended', release, { once: true });
+    audio.addEventListener('error', () => reportFailure(), { once: true });
+    void audio.play().catch(reportFailure);
+  };
 
   const initOnce = async (): Promise<void> => {
     if (mdx) return;
@@ -597,13 +646,13 @@ export const createMdictProvider = ({
           rawMddStylesheets.map((css) => resolveCssUrls(css, mdds, ctx.signal, trackedUrls)),
         );
         if (ctx.signal.aborted) return { ok: false, reason: 'error', message: 'aborted' };
-        wireMdxAnchors(body, mdds, trackedUrls, ctx.onNavigate);
+        wireMdxAnchors(body, mdds, trackedUrls, ctx.onNavigate, playAudio);
         // Some MDicts (notably Vocabulary.com-derived ones) wire audio
         // playback through inline `onclick="v0r.v(this,'KEY')"` handlers
         // that depend on the dict's own `j.js` script. We never run
         // MDX-supplied JS inside the shadow root (XSS surface), so parse
         // the audio key ourselves and bind a CSP-safe replacement.
-        await wireMdictAudioOnclick(body, mdds, trackedUrls);
+        await wireMdictAudioOnclick(body, mdds, trackedUrls, playAudio);
 
         // Attach a shadow root to a dedicated host so the dict's CSS (loose
         // .css files imported alongside + `<link>` references resolved from

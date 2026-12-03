@@ -354,6 +354,7 @@ export async function importBook(
     inPlace = false,
     lookupIndex,
     osPlatform,
+    titleOverride,
   } = options;
   const isPseStream = typeof file === 'string' && isPseStreamFileName(file);
 
@@ -435,6 +436,9 @@ export async function importBook(
       }
       if (!loadedBook) {
         throw new Error('Unsupported or corrupted book file');
+      }
+      if (titleOverride?.trim()) {
+        loadedBook.metadata.title = titleOverride.trim();
       }
       normalizeMetadataIsbn(loadedBook.metadata);
       const metadataTitle = formatTitle(loadedBook.metadata.title);

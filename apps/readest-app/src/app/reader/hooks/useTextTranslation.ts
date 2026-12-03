@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FoliateView } from '@/types/view';
 import { UseTranslatorOptions } from '@/services/translators';
 import { useReaderStore } from '@/store/readerStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useTranslator } from '@/hooks/useTranslator';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -57,6 +58,7 @@ export function useTextTranslation(
   const _ = useTranslation();
   const getViewSettings = useReaderStore((s) => s.getViewSettings);
   const setIsLoading = useReaderStore((s) => s.setIsLoading);
+  const lingDongApiKey = useSettingsStore((s) => s.settings.lingDongApiKey);
   const viewSettings = getViewSettings(bookKey);
   // Reactive: triggers translate-in-range on every page turn so the
   // visible viewport's translations refresh. Reads from
@@ -68,12 +70,14 @@ export function useTextTranslation(
   const [targetLang, setTargetLang] = useState(viewSettings?.translateTargetLang);
   const showTranslateSourceRef = useRef(viewSettings?.showTranslateSource);
 
-  const { translate } = useTranslator({
+  const { translate, translateStream } = useTranslator({
     provider,
     targetLang: targetLang || getLocale(),
+    apiKey: lingDongApiKey,
   } as UseTranslatorOptions);
 
   const translateRef = useRef(translate);
+  const translateStreamRef = useRef(translateStream);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const translatedElements = useRef<HTMLElement[]>([]);
   const allTextNodes = useRef<HTMLElement[]>([]);
@@ -100,6 +104,10 @@ export function useTextTranslation(
   useEffect(() => {
     translateRef.current = translate;
   }, [translate]);
+
+  useEffect(() => {
+    translateStreamRef.current = translateStream;
+  }, [translateStream]);
 
   const hintInitialTranslating = () => {
     setIsLoading(bookKey, true);
@@ -294,6 +302,33 @@ export function useTextTranslation(
     };
 
     try {
+      if (provider === 'local-hy-mt') {
+        const wrapper = createTranslationTargetNode({
+          translatedText: '',
+          lang: targetLang || getLocale(),
+          targetBlockClassName,
+          hidden: !enabled.current,
+          widthLineBreak,
+        });
+        const translationInner = wrapper.querySelector('.target-inner');
+        if (!translationInner || el.querySelector('.translation-target')) return;
+
+        updateSourceNodes(el);
+        el.appendChild(wrapper);
+        translatedElements.current.push(el);
+
+        const translatedText = await translateStreamRef.current([text][0]!, (partial) => {
+          translationInner.textContent = partial;
+        });
+        if (!translatedText || text === translatedText) {
+          wrapper.remove();
+          translatedElements.current = translatedElements.current.filter(
+            (element) => element !== el,
+          );
+        }
+        return;
+      }
+
       const translated = await translateRef.current([text]);
       const translatedText = translated[0];
       if (!translatedText || text === translatedText) return;

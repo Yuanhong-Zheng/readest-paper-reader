@@ -446,6 +446,12 @@ export interface SystemSettings {
 
   // Global read settings that apply to the reader page
   globalReadSettings: ReadSettings;
+  /** User-supplied API key for the LingDong translation service. */
+  lingDongApiKey?: string;
+  /** OpenAI-compatible endpoint for the user-hosted Local HY-MT service. */
+  localHyMtEndpoint?: string;
+  /** Model identifier sent to the user-hosted Local HY-MT service. */
+  localHyMtModel?: string;
   // Global view settings that apply to all books, and can be overridden by book-specific view settings
   globalViewSettings: ViewSettings;
 }

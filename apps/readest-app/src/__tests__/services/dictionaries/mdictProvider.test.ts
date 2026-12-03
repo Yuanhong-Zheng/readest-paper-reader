@@ -14,16 +14,19 @@ const KNOWN_HEADWORD = 'abandon';
 const UNKNOWN_HEADWORD = 'zzznotaword';
 
 const objectUrls: string[] = [];
+const objectUrlBlobs: Blob[] = [];
 const originalCreate = globalThis.URL.createObjectURL;
 const originalRevoke = globalThis.URL.revokeObjectURL;
 
 beforeEach(() => {
   objectUrls.length = 0;
+  objectUrlBlobs.length = 0;
   // jsdom lacks URL.createObjectURL — stub it so the provider's image
   // substitution path exercises end-to-end.
   globalThis.URL.createObjectURL = (blob: Blob) => {
     const url = `blob:test/${objectUrls.length}-${blob.size}`;
     objectUrls.push(url);
+    objectUrlBlobs.push(blob);
     return url;
   };
   globalThis.URL.revokeObjectURL = () => {};
@@ -302,6 +305,9 @@ describe('mdictProvider', () => {
     const playSpy = vi
       .spyOn(window.HTMLMediaElement.prototype, 'play')
       .mockResolvedValue(undefined);
+    const pauseSpy = vi
+      .spyOn(window.HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
     type FakeMDX = ReturnType<typeof origMDXCreate> extends Promise<infer T> ? T : never;
     type FakeMDD = ReturnType<typeof origMDDCreate> extends Promise<infer T> ? T : never;
     jsmdict.MDX.create = async () =>
@@ -339,18 +345,80 @@ describe('mdictProvider', () => {
       expect(locateMock).toHaveBeenCalledWith('test01.mp3');
       expect(playSpy).toHaveBeenCalled();
       expect(anchor!.getAttribute('data-mdd-resolved')).toMatch(/^blob:/);
+      expect(objectUrlBlobs.at(-1)?.type).toBe('audio/mpeg');
 
-      // Second click reuses the cached blob URL — no extra MDD read.
+      // Second click reuses the cached blob URL — no extra MDD read — and
+      // stops the retained previous player before starting a new clip.
       locateMock.mockClear();
       playSpy.mockClear();
       anchor!.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(locateMock).not.toHaveBeenCalled();
       expect(playSpy).toHaveBeenCalled();
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
     } finally {
       jsmdict.MDX.create = origMDXCreate;
       jsmdict.MDD.create = origMDDCreate;
       playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('shows a toast when a resolved dictionary audio clip cannot play', async () => {
+    const jsmdict = await import('js-mdict');
+    const eventModule = await import('@/utils/event');
+    const origMDXCreate = jsmdict.MDX.create.bind(jsmdict.MDX);
+    const origMDDCreate = jsmdict.MDD.create.bind(jsmdict.MDD);
+    const locateMock = vi.fn(async (key: string) => ({
+      keyText: key,
+      data: new Uint8Array([0xff, 0xfb, 0x90, 0x00]),
+    }));
+    const playSpy = vi
+      .spyOn(window.HTMLMediaElement.prototype, 'play')
+      .mockRejectedValue(new DOMException('unsupported audio', 'NotSupportedError'));
+    const dispatchSpy = vi.spyOn(eventModule.eventDispatcher, 'dispatch');
+    type FakeMDX = ReturnType<typeof origMDXCreate> extends Promise<infer T> ? T : never;
+    type FakeMDD = ReturnType<typeof origMDDCreate> extends Promise<infer T> ? T : never;
+    jsmdict.MDX.create = async () =>
+      ({
+        meta: { encrypt: 0 },
+        header: {},
+        lookup: async (word: string) => ({
+          keyText: word,
+          definition: `<a href="sound://test01.mp3">play</a>`,
+        }),
+      }) as unknown as FakeMDX;
+    jsmdict.MDD.create = async () =>
+      ({
+        locateBytes: locateMock,
+      }) as unknown as FakeMDD;
+
+    try {
+      const provider = createMdictProvider({ dict: buildDict(true), fs: makeFs() });
+      const container = document.createElement('div');
+      await provider.lookup('hello', {
+        signal: new AbortController().signal,
+        container,
+      });
+
+      const anchor = getMdictShadow(container).querySelector('a[href^="sound://"]');
+      expect(anchor).not.toBeNull();
+      (anchor as HTMLAnchorElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(playSpy).toHaveBeenCalled();
+      const toastCall = dispatchSpy.mock.calls.find(([event]) => event === 'toast');
+      expect(toastCall).toBeDefined();
+      const payload = toastCall![1] as { type: string; message: string };
+      expect(payload).toMatchObject({
+        type: 'error',
+        message: 'Unable to play this dictionary audio.',
+      });
+    } finally {
+      jsmdict.MDX.create = origMDXCreate;
+      jsmdict.MDD.create = origMDDCreate;
+      playSpy.mockRestore();
+      dispatchSpy.mockRestore();
     }
   });
 

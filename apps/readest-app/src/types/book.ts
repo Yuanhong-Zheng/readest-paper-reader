@@ -69,6 +69,8 @@ export interface ImportBookOptions {
   overwrite?: boolean;
   /** Whether the import is transient (not stored long-term). Defaults to false. */
   transient?: boolean;
+  /** Explicit metadata title, used when the source provides canonical metadata separately. */
+  titleOverride?: string;
   /**
    * If true, do NOT copy the source file into Books/<hash>/. Instead, persist
    * an absolute filePath on the Book and let isBookAvailable / loadBookContent

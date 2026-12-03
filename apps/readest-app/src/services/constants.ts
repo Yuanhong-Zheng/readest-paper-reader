@@ -203,6 +203,11 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   s3: DEFAULT_S3_SETTINGS,
   onedrive: DEFAULT_ONEDRIVE_SETTINGS,
   aiSettings: DEFAULT_AI_SETTINGS,
+  lingDongApiKey: '',
+  localHyMtEndpoint: 'http://127.0.0.1:8088/v1/chat/completions',
+  // mlx-lm maps this request model name to the model supplied with its --model flag.
+  // Using the Hugging Face repository name here makes mlx-lm download it again.
+  localHyMtModel: 'default_model',
 
   lastSyncedAtBooks: 0,
   lastSyncedAtConfigs: 0,
@@ -293,7 +298,7 @@ export const DEFAULT_BOOK_LAYOUT: BookLayout = {
   compactMarginLeftPx: 16,
   compactMarginRightPx: 16,
   gapPercent: 5,
-  scrolled: false,
+  scrolled: true,
   webtoonMode: false,
   noContinuousScroll: false,
   disableClick: false,
@@ -491,7 +496,7 @@ export const DEFAULT_VIEW_SETTINGS_CONFIG: ViewSettingsConfig = {
   isGlobal: true,
 };
 
-export const SYSTEM_SETTINGS_VERSION = 1;
+export const SYSTEM_SETTINGS_VERSION = 2;
 
 export const SERIF_FONTS = [
   'Bitter',

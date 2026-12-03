@@ -125,6 +125,7 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
   );
 
   const version = settings.version ?? 0;
+  const needsScrolledModeMigration = version < 2;
   if (ctx.isAppDataSandbox || version < SYSTEM_SETTINGS_VERSION) {
     settings.version = SYSTEM_SETTINGS_VERSION;
   }
@@ -143,6 +144,9 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
     ...getDefaultViewSettings(ctx),
     ...settings.globalViewSettings,
   };
+  if (needsScrolledModeMigration) {
+    settings.globalViewSettings.scrolled = true;
+  }
   settings.aiSettings = {
     ...DEFAULT_AI_SETTINGS,
     ...settings.aiSettings,
@@ -158,13 +162,18 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
     settings.globalViewSettings.annotationQuickAction = 'dictionary';
   }
 
+  let needsSave = needsScrolledModeMigration;
   if (!settings.kosync.deviceId) {
     settings.kosync.deviceId = uuidv4();
-    await saveSettings(ctx.fs, settings);
+    needsSave = true;
   }
 
   if (!settings.replicaDeviceId) {
     settings.replicaDeviceId = uuidv4();
+    needsSave = true;
+  }
+
+  if (needsSave) {
     await saveSettings(ctx.fs, settings);
   }
 

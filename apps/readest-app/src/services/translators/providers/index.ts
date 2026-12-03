@@ -3,6 +3,8 @@ import { deeplProvider } from './deepl';
 import { azureProvider } from './azure';
 import { googleProvider } from './google';
 import { yandexProvider } from './yandex';
+import { lingDongProvider } from './lingdong';
+import { localHyMtProvider } from './localHyMt';
 
 function createTranslator<T extends string>(
   name: T,
@@ -20,12 +22,16 @@ const deeplTranslator = createTranslator('deepl', deeplProvider);
 const azureTranslator = createTranslator('azure', azureProvider);
 const googleTranslator = createTranslator('google', googleProvider);
 const yandexTranslator = createTranslator('yandex', yandexProvider);
+const lingDongTranslator = createTranslator('lingdong', lingDongProvider);
+const localHyMtTranslator = createTranslator('local-hy-mt', localHyMtProvider);
 
 const availableTranslators = [
   deeplTranslator,
   azureTranslator,
   googleTranslator,
   yandexTranslator,
+  lingDongTranslator,
+  localHyMtTranslator,
   // Add more translators here
 ];
 

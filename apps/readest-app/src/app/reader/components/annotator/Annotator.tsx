@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RiDeleteBinLine } from 'react-icons/ri';
+import { BsTranslate } from 'react-icons/bs';
 
 import * as CFI from 'foliate-js/epubcfi.js';
 import { Overlayer } from 'foliate-js/overlayer.js';
@@ -27,12 +28,15 @@ import { useNotesSync } from '../../hooks/useNotesSync';
 import { useReadwiseSync } from '../../hooks/useReadwiseSync';
 import { useHardcoverSync } from '../../hooks/useHardcoverSync';
 import { useTextSelector } from '../../hooks/useTextSelector';
+import { useSentenceHoverHighlight } from '../../hooks/useSentenceHoverHighlight';
 import { Point, Position, TextSelection } from '@/utils/sel';
 import {
   getPopupPosition,
   getPosition,
   getRangeRectInWebview,
   getRangeTextStyleInWebview,
+  getContextParagraphText,
+  getSentenceRangeFromRange,
   getTextFromRange,
 } from '@/utils/sel';
 import { eventDispatcher } from '@/utils/event';
@@ -77,6 +81,7 @@ import AnnotationPopup from './AnnotationPopup';
 import DictionaryPopup from './DictionaryPopup';
 import DictionarySheet from './DictionarySheet';
 import TranslatorPopup from './TranslatorPopup';
+import AIAssistantPopup from './AIAssistantPopup';
 import useShortcuts from '@/hooks/useShortcuts';
 import ProofreadPopup from './ProofreadPopup';
 import { setProofreadRulesVisibility } from '@/app/reader/components/ProofreadRules';
@@ -142,15 +147,22 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
   const containerRef = React.useRef<HTMLDivElement>(null);
 
   const [selection, setSelection] = useState<TextSelection | null>(null);
+  const [mobileSentenceTranslation, setMobileSentenceTranslation] = useState<TextSelection | null>(
+    null,
+  );
   const [showAnnotPopup, setShowAnnotPopup] = useState(false);
   const [showDictionaryPopup, setShowDictionaryPopup] = useState(false);
   const [showDeepLPopup, setShowDeepLPopup] = useState(false);
   const [showProofreadPopup, setShowProofreadPopup] = useState(false);
+  const [showAIAssistantPopup, setShowAIAssistantPopup] = useState(false);
   const [trianglePosition, setTrianglePosition] = useState<Position>();
   const [annotPopupPosition, setAnnotPopupPosition] = useState<Position>();
   const [dictPopupPosition, setDictPopupPosition] = useState<Position>();
   const [translatorPopupPosition, setTranslatorPopupPosition] = useState<Position>();
   const [proofreadPopupPosition, setProofreadPopupPosition] = useState<Position>();
+  const [aiAssistantPopupPosition, setAIAssistantPopupPosition] = useState<Position>();
+  const [aiAssistantContext, setAIAssistantContext] = useState('');
+  const [aiAssistantAutoExplainRequestId, setAIAssistantAutoExplainRequestId] = useState(0);
   const [highlightOptionsVisible, setHighlightOptionsVisible] = useState(false);
   const [showAnnotationNotes, setShowAnnotationNotes] = useState(false);
   const [annotationNotes, setAnnotationNotes] = useState<BookNote[]>([]);
@@ -186,9 +198,28 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
   // selection-change effect opens the dictionary popup instead of the
   // annotation toolbar. Cleared as soon as it's consumed.
   const pendingWordLensDictRef = useRef(false);
+  // A hover translation supplies a range without creating a native selection.
+  // When that range reaches the normal selection-positioning effect, open the
+  // existing translator directly rather than flashing the annotation toolbar.
+  const pendingHoverTranslationRef = useRef(false);
+  // Explain follows the same virtual-selection path as hover translation, but
+  // targets the word under the pointer instead of the sentence preview.
+  const pendingHoverExplanationRef = useRef(false);
+  // Sentence translation on touch devices is intentionally backed by a
+  // temporary range instead of `document.getSelection()`, so the normal
+  // selection-clear path cannot tell that its translator is open. Keep that
+  // lifecycle explicit: the next touch in the reader must close this temporary
+  // translation before it can become a new sentence target.
+  const mobileSentenceTranslationOpenRef = useRef(false);
+  const mobileSentenceTapPendingRef = useRef(false);
+  const mobileSentenceTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showingPopup =
-    showAnnotPopup || showDictionaryPopup || showDeepLPopup || showProofreadPopup;
+    showAnnotPopup ||
+    showDictionaryPopup ||
+    showDeepLPopup ||
+    showProofreadPopup ||
+    showAIAssistantPopup;
 
   const popupPadding = useResponsiveSize(10);
   const trianglePadding = popupPadding * 2 + 6;
@@ -203,6 +234,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
   const transPopupHeight = Math.min(265, maxHeight);
   const proofreadPopupWidth = Math.min(440, maxWidth);
   const proofreadPopupHeight = Math.min(200, maxHeight);
+  const aiAssistantPopupWidth = Math.min(520, maxWidth);
+  const aiAssistantPopupHeight = Math.min(400, maxHeight);
   const canShare = canShareText(appService);
   // The toolbar is now customizable, so size the selection popup to the number
   // of visible tools (responsive) up to a max — otherwise a 2-tool toolbar
@@ -259,11 +292,19 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       proofreadPopupHeight,
       popupPadding,
     );
+    const aiAssistantPopupPos = getPopupPosition(
+      triangPos,
+      rect,
+      aiAssistantPopupWidth,
+      aiAssistantPopupHeight,
+      popupPadding,
+    );
     if (triangPos.point.x == 0 || triangPos.point.y == 0) return;
     setAnnotPopupPosition(annotPopupPos);
     setDictPopupPosition(dictPopupPos);
     setTranslatorPopupPosition(transPopupPos);
     setProofreadPopupPosition(proofreadPopupPos);
+    setAIAssistantPopupPosition(aiAssistantPopupPos);
     setTrianglePosition(triangPos);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, bookKey, viewSettings.vertical]);
@@ -300,11 +341,16 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const handleDismissPopup = useCallback(
     throttle(() => {
+      mobileSentenceTranslationOpenRef.current = false;
+      setMobileSentenceTranslation(null);
       setSelection(null);
       setShowAnnotPopup(false);
       setShowDictionaryPopup(false);
       setShowDeepLPopup(false);
       setShowProofreadPopup(false);
+      setShowAIAssistantPopup(false);
+      setAIAssistantContext('');
+      setAIAssistantAutoExplainRequestId(0);
       setEditingAnnotation(null);
     }, 500),
     [],
@@ -341,11 +387,69 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     handleDismissPopup,
   );
 
+  const {
+    clearSentenceHoverHighlight,
+    getHoveredSentence,
+    getHoveredWord,
+    handlePointerDown: handleSentenceHoverPointerDown,
+    handleMouseMove: handleSentenceHoverMouseMove,
+    handleTouchEnd: handleSentenceHoverTouchEnd,
+    handleTouchEndAt: handleSentenceHoverTouchEndAt,
+    handleTouchMove: handleSentenceHoverTouchMove,
+    handleTouchMoveAt: handleSentenceHoverTouchMoveAt,
+    handleTouchStart: handleSentenceHoverTouchStart,
+    handleTouchStartAt: handleSentenceHoverTouchStartAt,
+  } = useSentenceHoverHighlight(
+    view,
+    isTextSelected,
+    isInstantAnnotating,
+    viewSettings.vertical,
+    !!appService?.isMobile,
+  );
+
   const handleDismissPopupAndSelection = () => {
     handleDismissPopup();
     view?.deselect();
     isTextSelected.current = false;
   };
+
+  const dismissMobileSentenceTranslation = useCallback(() => {
+    if (!mobileSentenceTranslationOpenRef.current) return;
+
+    mobileSentenceTranslationOpenRef.current = false;
+    setMobileSentenceTranslation(null);
+    setSelection(null);
+    setShowDeepLPopup(false);
+    // The sentence range was never installed as a native selection, but this
+    // also clears a selection that may have been left behind by the reader
+    // while the popup was open.
+    view?.deselect();
+    isTextSelected.current = false;
+  }, [isTextSelected, view]);
+
+  const showMobileSentenceTranslationButton = useCallback(() => {
+    const hovered = getHoveredSentence();
+    if (!hovered) return;
+    const range = hovered.range;
+    const text = getTextFromRange(range, ['rt']).trim();
+    if (!text) return;
+    mobileSentenceTapPendingRef.current = true;
+    if (mobileSentenceTapTimerRef.current) clearTimeout(mobileSentenceTapTimerRef.current);
+    // The iframe's synthetic click arrives shortly after touchend. Consume
+    // that one click so a sentence tap doesn't also turn the page.
+    mobileSentenceTapTimerRef.current = setTimeout(() => {
+      mobileSentenceTapPendingRef.current = false;
+      mobileSentenceTapTimerRef.current = null;
+    }, 700);
+    setMobileSentenceTranslation({
+      key: bookKey,
+      text,
+      range,
+      index: hovered.index,
+      cfi: view?.getCFI(hovered.index, range),
+      page: bookData.isFixedLayout ? hovered.index + 1 : (progress?.page ?? hovered.index + 1),
+    });
+  }, [bookData.isFixedLayout, bookKey, getHoveredSentence, progress?.page, view]);
 
   const onLoad = (event: Event) => {
     const detail = (event as CustomEvent).detail;
@@ -359,6 +463,28 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
         setEditingAnnotation(null);
       }
       handleTouchMove(ev);
+      handleSentenceHoverTouchMove(ev);
+    };
+
+    const handleSentenceTouchStart = (ev: TouchEvent) => {
+      // A sentence translation is backed by a virtual selection, so an empty
+      // tap would otherwise leave its translator visible indefinitely. Close it
+      // on touchstart (rather than waiting for a synthetic click) to work on
+      // both iOS and Android and to leave this touch free to select a new
+      // sentence on touchend.
+      dismissMobileSentenceTranslation();
+      setMobileSentenceTranslation(null);
+      // Keep a tapped sentence highlighted until the NEXT touch. Clearing it
+      // here removes either a previous sentence or the current one when the
+      // user taps empty space, while the matching touchend may draw the new
+      // sentence target.
+      clearSentenceHoverHighlight();
+      handleSentenceHoverTouchStart(ev);
+    };
+
+    const handleSentenceTouchEnd = (ev: TouchEvent) => {
+      if (!handleSentenceHoverTouchEnd(doc, index, ev)) return;
+      showMobileSentenceTranslationButton();
     };
 
     // Attach generic selection listeners for all formats, including PDF.
@@ -373,8 +499,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     // handled by the dedicated effect further down.
     const opts = { passive: false };
     detail.doc?.addEventListener('touchstart', handleTouchStart, opts);
+    detail.doc?.addEventListener('touchstart', handleSentenceTouchStart, opts);
     detail.doc?.addEventListener('touchmove', handleTouchmove, opts);
     detail.doc?.addEventListener('touchend', handleTouchEnd);
+    detail.doc?.addEventListener('touchend', handleSentenceTouchEnd);
     // Re-arm the instant quick action at the start of each gesture. Android does
     // this via the native-touch touchstart above; iOS/desktop have no such path,
     // and a single iOS long-press emits multiple selectionchange events for the
@@ -395,10 +523,25 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       );
     }
     detail.doc?.addEventListener('pointerdown', handlePointerDown.bind(null, doc, index), opts);
+    // Sentence hover is only a temporary overlayer preview. It deliberately
+    // clears before the native selection path sees a pointer drag, so existing
+    // drag-to-select and annotation behavior remains unchanged.
+    detail.doc?.addEventListener('pointerdown', handleSentenceHoverPointerDown, opts);
     detail.doc?.addEventListener('pointermove', handlePointerMove.bind(null, doc, index), opts);
+    detail.doc?.addEventListener('mousemove', handleSentenceHoverMouseMove.bind(null, doc, index));
+    detail.doc?.addEventListener('mouseleave', clearSentenceHoverHighlight);
     detail.doc?.addEventListener('pointercancel', handlePointerCancel.bind(null, doc, index));
     detail.doc?.addEventListener('pointerup', handlePointerUp.bind(null, doc, index));
-    detail.doc?.addEventListener('selectionchange', handleSelectionchange.bind(null, doc, index));
+    detail.doc?.addEventListener('selectionchange', () => {
+      // iOS may emit a collapsed selectionchange after a simple tap. That is
+      // not a real text selection and must not erase the temporary sentence
+      // highlight we just drew on touchend. A non-empty native selection still
+      // owns the interaction and keeps the existing drag-to-select behaviour.
+      if (doc.getSelection()?.toString().trim() || isInstantAnnotating.current) {
+        clearSentenceHoverHighlight();
+      }
+      handleSelectionchange(doc, index);
+    });
 
     // For PDF selections, enable right-click context menu to directly open translator popup.
     if (bookData.isFixedLayout) {
@@ -589,15 +732,27 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     const doc = content?.doc;
     const index = content?.index;
     if (!doc || index === undefined) return;
+    const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const clientX = ev.x / dpr - (frame?.left ?? 0);
+    const clientY = ev.y / dpr - (frame?.top ?? 0);
     if (ev.type === 'touchstart') {
       androidTouchEndRef.current = false;
       beginGesture(deferredQuickActionRef.current);
       handleTouchStart();
+      dismissMobileSentenceTranslation();
+      setMobileSentenceTranslation(null);
+      clearSentenceHoverHighlight();
+      handleSentenceHoverTouchStartAt(ev.pointerId, clientX, clientY, ev.pointerCount);
     } else if (ev.type === 'touchmove') {
       handleNativeTouchMove(ev.x, ev.y, doc);
+      handleSentenceHoverTouchMoveAt(ev.pointerId, clientX, clientY, ev.pointerCount);
     } else if (ev.type === 'touchend') {
       androidTouchEndRef.current = true;
       handleTouchEnd();
+      if (handleSentenceHoverTouchEndAt(doc, index, ev.pointerId, clientX, clientY)) {
+        showMobileSentenceTranslationButton();
+      }
       handlePointerUp(doc, index);
       flushDeferredAction(deferredQuickActionRef.current);
     }
@@ -612,6 +767,23 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     enableNativeTouch: !!appService?.isAndroidApp,
     listenToNativeTouchEvents,
   });
+
+  useEffect(() => {
+    const consumeMobileSentenceTap = () => {
+      if (!mobileSentenceTapPendingRef.current) return false;
+      mobileSentenceTapPendingRef.current = false;
+      if (mobileSentenceTapTimerRef.current) {
+        clearTimeout(mobileSentenceTapTimerRef.current);
+        mobileSentenceTapTimerRef.current = null;
+      }
+      return true;
+    };
+    eventDispatcher.onSync('iframe-single-click', consumeMobileSentenceTap);
+    return () => {
+      eventDispatcher.offSync('iframe-single-click', consumeMobileSentenceTap);
+      if (mobileSentenceTapTimerRef.current) clearTimeout(mobileSentenceTapTimerRef.current);
+    };
+  }, []);
 
   // A double-click / touch double-tap on a word selects that word and raises the
   // quick action (if one is configured) or the annotation toolbar — like a
@@ -916,6 +1088,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       // tap whose synthesized range yields an off-frame/zero position).
       const wantWordLensDict = pendingWordLensDictRef.current;
       pendingWordLensDictRef.current = false;
+      const wantHoverTranslation = pendingHoverTranslationRef.current;
+      pendingHoverTranslationRef.current = false;
+      const wantHoverExplanation = pendingHoverExplanationRef.current;
+      pendingHoverExplanationRef.current = false;
       const gridFrame = document.querySelector(`#gridcell-${bookKey}`);
       if (!gridFrame) return;
       const rect = gridFrame.getBoundingClientRect();
@@ -952,15 +1128,31 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
         proofreadPopupHeight,
         popupPadding,
       );
+      const aiAssistantPopupPos = getPopupPosition(
+        triangPos,
+        rect,
+        aiAssistantPopupWidth,
+        aiAssistantPopupHeight,
+        popupPadding,
+      );
       if (triangPos.point.x == 0 || triangPos.point.y == 0) return;
       setAnnotPopupPosition(annotPopupPos);
       setDictPopupPosition(dictPopupPos);
       setTranslatorPopupPosition(transPopupPos);
       setProofreadPopupPosition(proofreadPopupPos);
+      setAIAssistantPopupPosition(aiAssistantPopupPos);
       setTrianglePosition(triangPos);
 
       const { enableAnnotationQuickActions, annotationQuickAction } = viewSettings;
-      if (wantWordLensDict) {
+      if (wantHoverTranslation) {
+        setShowAnnotPopup(false);
+        setShowDictionaryPopup(false);
+        setShowDeepLPopup(true);
+      } else if (wantHoverExplanation) {
+        setShowAnnotPopup(false);
+        setShowDictionaryPopup(false);
+        setShowAIAssistantPopup(true);
+      } else if (wantWordLensDict) {
         // Route through handleDictionary so a Word Lens gloss tap honours the
         // dictionary settings (system dictionary vs the in-app popup) — same
         // as the selection-toolbar and instant-quick-action dictionary paths.
@@ -1109,11 +1301,15 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     handleDismissPopupAndSelection();
   };
 
-  const handleHighlight = (update = false, highlightStyle?: HighlightStyle): BookNote | null => {
-    if (!selection || !selection.text) return null;
+  const handleHighlight = (
+    update = false,
+    highlightStyle?: HighlightStyle,
+    target = selection,
+  ): BookNote | null => {
+    if (!target || !target.text) return null;
     setHighlightOptionsVisible(true);
     const { booknotes: annotations = [] } = config;
-    const cfi = view?.getCFI(selection.index, selection.range);
+    const cfi = view?.getCFI(target.index, target.range);
     if (!cfi) return null;
     const style = highlightStyle || settings.globalReadSettings.highlightStyle;
     const color = settings.globalReadSettings.highlightStyles[style];
@@ -1125,9 +1321,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       cfi,
       style,
       color,
-      text: selection.text,
+      text: target.text,
       note: '',
-      page: progress.page,
+      page: target.page,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -1172,7 +1368,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     } else {
       annotations.push(annotation);
       views.forEach((view) => view?.addAnnotation(annotation));
-      setSelection({ ...selection, cfi, annotated: true });
+      setSelection({ ...target, cfi, annotated: true });
       created = annotation;
     }
 
@@ -1302,6 +1498,44 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     setShowDeepLPopup(true);
   };
 
+  const getTextSelectionForRange = (range: Range, index: number): TextSelection | null => {
+    const text = getTextFromRange(range, ['rt']).trim();
+    if (!text) return null;
+    return {
+      key: bookKey,
+      text,
+      range,
+      index,
+      cfi: view?.getCFI(index, range),
+      page: bookData.isFixedLayout ? index + 1 : (progress?.page ?? index + 1),
+    };
+  };
+
+  const handleMobileSentenceTranslation = () => {
+    if (!mobileSentenceTranslation) return;
+    mobileSentenceTranslationOpenRef.current = true;
+    pendingHoverTranslationRef.current = true;
+    clearSentenceHoverHighlight();
+    setSelection(mobileSentenceTranslation);
+    setMobileSentenceTranslation(null);
+  };
+
+  const handleTranslateSelectionOrHoveredSentence = () => {
+    const hovered = getHoveredSentence();
+    if (hovered) {
+      const target = getTextSelectionForRange(hovered.range, hovered.index);
+      if (!target) return false;
+
+      pendingHoverTranslationRef.current = true;
+      clearSentenceHoverHighlight();
+      setSelection(target);
+      return true;
+    }
+    if (!selection?.text) return false;
+    handleTranslation();
+    return true;
+  };
+
   const handleSpeakText = async (oneTime = false) => {
     if (!selection || !selection.text) return;
     setShowAnnotPopup(false);
@@ -1339,15 +1573,66 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
     }
   };
 
+  const openAIAssistant = (autoExplain = false, target = selection): boolean => {
+    if (!target?.text) return false;
+    const sentenceRange = getSentenceRangeFromRange(target.range);
+    const contextText = sentenceRange
+      ? getTextFromRange(sentenceRange, ['rt', 'rp']).trim()
+      : getContextParagraphText(target.range);
+    setAIAssistantContext(contextText || target.text);
+    if (autoExplain) {
+      setAIAssistantAutoExplainRequestId((requestId) => requestId + 1);
+    } else {
+      setAIAssistantAutoExplainRequestId(0);
+    }
+    setShowAnnotPopup(false);
+    setShowAIAssistantPopup(true);
+    return true;
+  };
+
+  const handleAskAI = () => openAIAssistant();
+
+  const handleExplainSelectionOrHoveredWord = () => {
+    if (selection?.text) return openAIAssistant(true);
+    const hovered = getHoveredWord();
+    if (!hovered) return false;
+    const target = getTextSelectionForRange(hovered.range, hovered.index);
+    if (!target) return false;
+
+    // The hover preview itself is sentence-level, while Explain is scoped to
+    // the word at the pointer. Use the same virtual selection flow as hover
+    // translation so the popup has a stable range without synthesizing a click.
+    pendingHoverExplanationRef.current = true;
+    clearSentenceHoverHighlight();
+    setSelection(target);
+    return openAIAssistant(true, target);
+  };
+
+  const handleHighlightSelectionOrHoveredSentence = () => {
+    if (selection?.text) {
+      handleHighlight(false, 'highlight');
+      return true;
+    }
+    const hovered = getHoveredSentence();
+    if (!hovered) return false;
+    const target = getTextSelectionForRange(hovered.range, hovered.index);
+    if (!target) return false;
+
+    clearSentenceHoverHighlight();
+    handleHighlight(false, 'highlight', target);
+    return true;
+  };
+
   const handleStartEditAnnotation = useCallback(() => {
     setShowAnnotPopup(false);
   }, []);
 
-  // Keyboard shortcuts: trigger actions only if there's an active selection and popup hidden
+  // Keyboard shortcuts operate on the active selection; Translate also falls
+  // back to the current sentence-hover range when no native selection exists.
   useShortcuts(
     {
       onHighlightSelection: () => {
-        handleHighlight(false, 'highlight');
+        return handleHighlightSelectionOrHoveredSentence();
       },
       onUnderlineSelection: () => {
         handleHighlight(false, 'underline');
@@ -1361,9 +1646,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       onCopySelection: () => {
         handleCopy(false);
       },
-      onTranslateSelection: () => {
-        handleTranslation();
-      },
+      onTranslateSelection: handleTranslateSelectionOrHoveredSentence,
       onDictionarySelection: () => {
         handleDictionary();
       },
@@ -1373,8 +1656,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
       onProofreadSelection: () => {
         handleProofread();
       },
+      onExplainSelection: handleExplainSelectionOrHoveredWord,
     },
-    [selection?.text],
+    [selection?.text, view, progress?.page],
   );
 
   const handleImportAnnotations = (event: CustomEvent) => {
@@ -1682,6 +1966,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
           onClick: handleProofread,
           disabled: bookData.book?.format !== 'EPUB',
         };
+      case 'ai':
+        return { tooltipText: _(label), Icon, onClick: handleAskAI };
       case 'share':
         return { tooltipText: _(label), Icon, onClick: handleShare };
       default:
@@ -1695,6 +1981,17 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
 
   return (
     <div ref={containerRef} role='toolbar' tabIndex={-1}>
+      {appService?.isMobile && mobileSentenceTranslation && (
+        <button
+          type='button'
+          className='btn btn-primary eink-bordered fixed right-4 z-[60] min-h-11 gap-2 rounded-full px-4 text-sm not-eink:shadow-lg'
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 16px)' }}
+          onClick={handleMobileSentenceTranslation}
+        >
+          <BsTranslate className='h-5 w-5' />
+          { _('Translate') }
+        </button>
+      )}
       {showDictionaryPopup &&
         (() => {
           // Below `sm` (or short landscape) we present the dictionary as a
@@ -1741,6 +2038,18 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets }> = ({
           trianglePosition={trianglePosition}
           popupWidth={transPopupWidth}
           popupHeight={transPopupHeight}
+          onDismiss={handleDismissPopupAndSelection}
+        />
+      )}
+      {showAIAssistantPopup && trianglePosition && aiAssistantPopupPosition && selection && (
+        <AIAssistantPopup
+          text={selection.text}
+          contextText={aiAssistantContext}
+          position={aiAssistantPopupPosition}
+          trianglePosition={trianglePosition}
+          popupWidth={aiAssistantPopupWidth}
+          popupHeight={aiAssistantPopupHeight}
+          autoExplainRequestId={aiAssistantAutoExplainRequestId}
           onDismiss={handleDismissPopupAndSelection}
         />
       )}

@@ -24,6 +24,7 @@ import {
   SettingsRow,
   SettingsSelect,
   SettingsSwitchRow,
+  SettingsInput,
 } from './primitives';
 import CustomDictionaries from './CustomDictionaries';
 import WordLensPanel from './WordLensPanel';
@@ -33,8 +34,14 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   const _ = useTranslation();
   const { token } = useAuth();
   const { envConfig } = useEnv();
-  const { settings, applyUILanguage, activeSettingsItemId, setActiveSettingsItemId } =
-    useSettingsStore();
+  const {
+    settings,
+    applyUILanguage,
+    activeSettingsItemId,
+    setActiveSettingsItemId,
+    setSettings,
+    saveSettings,
+  } = useSettingsStore();
   const { getView, getViewSettings, setViewSettings, recreateViewer } = useReaderStore();
   const view = getView(bookKey);
   const viewSettings = getViewSettings(bookKey) || settings.globalViewSettings;
@@ -42,6 +49,9 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   const [uiLanguage, setUILanguage] = useState(viewSettings.uiLanguage);
   const [translationEnabled, setTranslationEnabled] = useState(viewSettings.translationEnabled);
   const [translationProvider, setTranslationProvider] = useState(viewSettings.translationProvider);
+  const [lingDongApiKey, setLingDongApiKey] = useState(settings.lingDongApiKey ?? '');
+  const [localHyMtEndpoint, setLocalHyMtEndpoint] = useState(settings.localHyMtEndpoint ?? '');
+  const [localHyMtModel, setLocalHyMtModel] = useState(settings.localHyMtModel ?? '');
   const [translateTargetLang, setTranslateTargetLang] = useState(viewSettings.translateTargetLang);
   const [showTranslateSource, setShowTranslateSource] = useState(viewSettings.showTranslateSource);
   const [ttsReadAloudText, setTtsReadAloudText] = useState(viewSettings.ttsReadAloudText);
@@ -147,6 +157,32 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
     saveViewSettings(envConfig, bookKey, 'translationProvider', option, false, false);
     viewSettings.translationProvider = option;
     setViewSettings(bookKey, { ...viewSettings });
+  };
+
+  const saveLingDongApiKey = () => {
+    const apiKey = lingDongApiKey.trim();
+    if (apiKey === (settings.lingDongApiKey ?? '')) return;
+    const nextSettings = { ...settings, lingDongApiKey: apiKey };
+    setSettings(nextSettings);
+    void saveSettings(envConfig, nextSettings);
+  };
+
+  const saveLocalHyMtSettings = () => {
+    const endpoint = localHyMtEndpoint.trim();
+    const model = localHyMtModel.trim();
+    if (
+      endpoint === (settings.localHyMtEndpoint ?? '') &&
+      model === (settings.localHyMtModel ?? '')
+    ) {
+      return;
+    }
+    const nextSettings = {
+      ...settings,
+      localHyMtEndpoint: endpoint,
+      localHyMtModel: model,
+    };
+    setSettings(nextSettings);
+    void saveSettings(envConfig, nextSettings);
   };
 
   const getCurrentTargetLangOption = () => {
@@ -361,6 +397,41 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             options={getTranslationProviderOptions()}
           />
         </SettingsRow>
+        {translationProvider === 'lingdong' && (
+          <SettingsRow label='LingDong API Key'>
+            <SettingsInput
+              type='password'
+              value={lingDongApiKey}
+              onChange={(event) => setLingDongApiKey(event.target.value)}
+              onBlur={saveLingDongApiKey}
+              placeholder='API Key'
+              autoComplete='off'
+            />
+          </SettingsRow>
+        )}
+        {translationProvider === 'local-hy-mt' && (
+          <>
+            <SettingsRow label='Local HY-MT API Address'>
+              <SettingsInput
+                type='url'
+                value={localHyMtEndpoint}
+                onChange={(event) => setLocalHyMtEndpoint(event.target.value)}
+                onBlur={saveLocalHyMtSettings}
+                placeholder='http://127.0.0.1:8088/v1/chat/completions'
+                autoComplete='off'
+              />
+            </SettingsRow>
+            <SettingsRow label='Local HY-MT Request Model'>
+              <SettingsInput
+                value={localHyMtModel}
+                onChange={(event) => setLocalHyMtModel(event.target.value)}
+                onBlur={saveLocalHyMtSettings}
+                placeholder='default_model (current Hy-MT2 server model)'
+                autoComplete='off'
+              />
+            </SettingsRow>
+          </>
+        )}
         <SettingsRow label={_('Translate To')} data-setting-id='settings.language.targetLanguage'>
           <SettingsSelect
             value={getCurrentTargetLangOption().value}

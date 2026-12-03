@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Readest",
+  "productName": "Readest Paper Reader",
   "mainBinaryName": "readest",
-  "identifier": "com.bilingify.readest",
+  "identifier": "io.github.yuanhongzheng.readestpaperreader",
   "version": "../package.json",
   "build": {
     "frontendDist": "../out",
@@ -127,7 +127,7 @@
         "role": "Viewer"
       }
     ],
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "fs": {

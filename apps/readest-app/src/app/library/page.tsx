@@ -108,6 +108,7 @@ import NowPlayingBar from './components/NowPlayingBar';
 import { ttsSessionManager } from '@/services/tts';
 import { convertToEpubWithWorker } from '@/services/send/conversion/conversionWorker';
 import { getClipOptions } from '@/services/send/clipOptions';
+import { downloadArxivPdf } from '@/services/arxiv';
 import { invoke } from '@tauri-apps/api/core';
 import useShortcuts from '@/hooks/useShortcuts';
 import { useReplicaPull } from '@/hooks/useReplicaPull';
@@ -821,6 +822,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
             lookupIndex,
             groupId: resolvedGroupId,
             groupName: resolvedGroupName,
+            titleOverride: selectedFile.titleOverride,
           },
           { appService, settings: liveSettings, isLoggedIn: !!user, appBooksPrefix },
         );
@@ -1120,6 +1122,23 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     if (!isTauriAppPlatform()) return;
     console.log('[clip] start', { url });
     setIsSelectMode(false);
+    const groupId = searchParams?.get('group') || '';
+
+    // An arXiv abstract URL is not the document itself, and loading a PDF in
+    // a WebView only captures its viewer HTML. Recognized arXiv URLs therefore
+    // bypass page clipping and enter the usual import pipeline as a real PDF.
+    const arxivPaper = await downloadArxivPdf(url);
+    if (arxivPaper) {
+      console.log('[arxiv] importing PDF', {
+        name: arxivPaper.file.name,
+        title: arxivPaper.title,
+        groupId: groupId || null,
+      });
+      await importBooks([{ file: arxivPaper.file, titleOverride: arxivPaper.title }], groupId);
+      console.log('[arxiv] done');
+      return;
+    }
+
     const t0 = performance.now();
     const html = await invoke<string>('clip_url', { url, options: getClipOptions(_) });
     console.log('[clip] fetched', {
@@ -1134,7 +1153,6 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       bytes: book.file.size,
       ms: Math.round(performance.now() - t1),
     });
-    const groupId = searchParams?.get('group') || '';
     console.log('[clip] importing locally', { name: book.file.name, groupId: groupId || null });
     await importBooks([{ file: book.file }], groupId);
     console.log('[clip] done');

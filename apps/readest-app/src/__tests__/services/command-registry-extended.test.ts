@@ -176,11 +176,16 @@ describe('buildCommandRegistry', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('should include AI panel items in non-production', () => {
-    const items = buildCommandRegistry(createMockOptions());
-    const aiItems = items.filter((i) => i.panel === 'AI');
-    // In test environment (not production), AI items should be included
-    expect(aiItems.length).toBeGreaterThan(0);
+  it('should include AI panel items in production builds', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      const items = buildCommandRegistry(createMockOptions());
+      const aiItems = items.filter((i) => i.panel === 'AI');
+      expect(aiItems.length).toBeGreaterThan(0);
+      expect(aiItems.some((item) => item.id === 'settings.ai.enableAssistant')).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('should give each settings item keywords and section', () => {

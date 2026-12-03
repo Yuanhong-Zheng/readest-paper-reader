@@ -64,6 +64,15 @@ describe('Proofread selection shortcut (#4717)', () => {
   });
 });
 
+describe('Explain selection shortcut', () => {
+  it('binds Ctrl+E / Cmd+E to explain the selected text in context', async () => {
+    const shortcuts = await getDefaults();
+    expect(shortcuts.onExplainSelection.keys).toEqual(['ctrl+e', 'cmd+e']);
+    expect(shortcuts.onExplainSelection.description).toBe('Explain Selection in Context');
+    expect(shortcuts.onExplainSelection.section).toBe('Selection');
+  });
+});
+
 describe('No identical keybinding lists across actions (#3675)', () => {
   // Pre-existing pairs where two actions intentionally share the exact
   // same key list — both handlers guard on runtime context.

@@ -35,6 +35,8 @@ export interface IngestFileOptions {
   groupName?: string;
   /** Tag parsed from a Send-to-Readest email subject (`#scifi`). */
   subjectTag?: string;
+  /** Explicit metadata title for sources whose canonical title is fetched separately. */
+  titleOverride?: string;
   /** Upload to the cloud even when the user has disabled autoUpload. */
   forceUpload?: boolean;
   /** Transient import (not stored long-term) — never uploaded. */
@@ -206,6 +208,7 @@ export async function ingestFile(
     lookupIndex: opts.lookupIndex,
     transient: opts.transient,
     inPlace,
+    titleOverride: opts.titleOverride,
   });
   if (!book) return null;
 

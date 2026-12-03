@@ -145,6 +145,11 @@ const DEFAULT_SHORTCUTS = {
     description: _('Proofread Selection'),
     section: 'Selection',
   },
+  onExplainSelection: {
+    keys: ['ctrl+e', 'cmd+e'],
+    description: _('Explain Selection in Context'),
+    section: 'Selection',
+  },
   onAdjustTextSelection: {
     // Standard desktop shortcuts for refining an active selection (#4728):
     // Shift+←/→ by character, Ctrl/Alt(Option)+Shift+←/→ by word. Only act while

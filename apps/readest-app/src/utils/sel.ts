@@ -529,6 +529,457 @@ export const getWordRangeFromPoint = (doc: Document, x: number, y: number): Rang
   return getWordRangeAt(node, offset);
 };
 
+type TextPosition = {
+  node: Text;
+  offset: number;
+};
+
+const getTextPositionFromPoint = (doc: Document, x: number, y: number): TextPosition | null => {
+  let node: Node | null = null;
+  let offset = 0;
+  if (doc.caretPositionFromPoint) {
+    const pos = doc.caretPositionFromPoint(x, y);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  } else if (doc.caretRangeFromPoint) {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (node?.nodeType === Node.TEXT_NODE) {
+    return { node: node as Text, offset };
+  }
+  return null;
+};
+
+const SENTENCE_BLOCK_SELECTOR = [
+  'p',
+  'li',
+  'blockquote',
+  'figcaption',
+  'caption',
+  'td',
+  'th',
+  'pre',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  '.textLayer',
+  'div',
+].join(', ');
+
+const getSentenceTextNodes = (block: Element): Text[] => {
+  const doc = block.ownerDocument;
+  const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => {
+      if (!node.textContent) return NodeFilter.FILTER_REJECT;
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('rt, rp, script, style, noscript')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    nodes.push(node as Text);
+  }
+  return nodes;
+};
+
+type TextPiece = TextPosition & {
+  start: number;
+  end: number;
+};
+
+type SentenceTextSource = {
+  text: string;
+  caretOffset: number;
+  positionAt: (offset: number) => TextPosition | null;
+  isDisplayMath?: boolean;
+};
+
+const getPositionAt = (pieces: TextPiece[], offset: number): TextPosition | null => {
+  let previous: TextPiece | null = null;
+  for (const piece of pieces) {
+    if (offset >= piece.start && offset <= piece.end) {
+      return { node: piece.node, offset: offset - piece.start };
+    }
+    if (offset < piece.start) {
+      return previous
+        ? { node: previous.node, offset: previous.node.data.length }
+        : { node: piece.node, offset: 0 };
+    }
+    previous = piece;
+  }
+  return previous ? { node: previous.node, offset: previous.node.data.length } : null;
+};
+
+const getTextSource = (nodes: Text[], caret: TextPosition): SentenceTextSource | null => {
+  const caretNodeIndex = nodes.indexOf(caret.node);
+  if (caretNodeIndex === -1) return null;
+  const pieces: TextPiece[] = [];
+  let text = '';
+  let caretOffset = 0;
+  for (const node of nodes) {
+    const start = text.length;
+    text += node.data;
+    pieces.push({ node, offset: 0, start, end: text.length });
+    if (node === caret.node) caretOffset = start + caret.offset;
+  }
+  return {
+    text,
+    caretOffset,
+    positionAt: (offset) => getPositionAt(pieces, offset),
+  };
+};
+
+type PDFTextRun = {
+  node: Text;
+  rect: DOMRect;
+  isDisplayMath: boolean;
+};
+
+type PDFTextRunsCache = {
+  firstChild: ChildNode | null;
+  lastChild: ChildNode | null;
+  runs: PDFTextRun[];
+};
+
+const pdfTextRunsCache = new WeakMap<Element, PDFTextRunsCache>();
+
+const EQUATION_NUMBER_PATTERN = /^\(\d+(?:\.\d+)*\)$/u;
+const MATH_SYMBOL_PATTERN = /[=+\-−≠≈≤≥∈∉∑∏√±×÷→←↔∥∂∇^′″]/u;
+const LETTER_WORD_PATTERN = /\p{L}{3,}/gu;
+
+const arePDFRunsOnSameLine = (previous: PDFTextRun, next: PDFTextRun): boolean => {
+  const lineHeight = Math.max(previous.rect.height, next.rect.height);
+  const previousCenter = previous.rect.top + previous.rect.height / 2;
+  const nextCenter = next.rect.top + next.rect.height / 2;
+  return Math.abs(previousCenter - nextCenter) <= lineHeight * 0.7;
+};
+
+const arePDFRunsInSameCluster = (previous: PDFTextRun, next: PDFTextRun): boolean => {
+  if (!arePDFRunsOnSameLine(previous, next)) return false;
+  const horizontalGap = next.rect.left - previous.rect.right;
+  const lineHeight = Math.max(previous.rect.height, next.rect.height);
+  return horizontalGap <= Math.max(12, lineHeight * 1.4) && next.rect.right > previous.rect.left;
+};
+
+const getPDFProseWordCount = (runs: PDFTextRun[]): number =>
+  runs.reduce(
+    (count, { node }) => count + (node.data.match(LETTER_WORD_PATTERN)?.length ?? 0),
+    0,
+  );
+
+const isLikelyDisplayMathCluster = (runs: PDFTextRun[]): boolean => {
+  const text = runs.map(({ node }) => node.data).join('');
+  const hasMathSymbol = MATH_SYMBOL_PATTERN.test(text);
+  if (!hasMathSymbol) return false;
+
+  // Count word-shaped text per PDF run rather than on the concatenated row:
+  // PDF.js emits variables as adjacent glyphs, so `Z` + `g` + `W` would
+  // otherwise look like the ordinary prose word "ZgW".
+  const proseWordCount = getPDFProseWordCount(runs);
+  const tallestRun = Math.max(...runs.map(({ rect }) => rect.height));
+  const hasSubOrSuperscript = runs.some(({ rect }) => rect.height < tallestRun * 0.85);
+  // Displayed equations in PDF.js are usually a row of individual symbols,
+  // variables, and smaller super/subscripts, often with a right-aligned
+  // equation number. A prose row containing inline notation still has several
+  // ordinary words, so keep it part of its surrounding sentence.
+  return (
+    (hasSubOrSuperscript && proseWordCount <= 1) ||
+    (proseWordCount === 0 && text.trim().length <= 32)
+  );
+};
+
+const markPDFDisplayMathRuns = (runs: PDFTextRun[]): void => {
+  const clusters: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  while (start < runs.length) {
+    let end = start + 1;
+    while (end < runs.length && arePDFRunsInSameCluster(runs[end - 1]!, runs[end]!)) {
+      end += 1;
+    }
+    clusters.push({ start, end });
+    if (isLikelyDisplayMathCluster(runs.slice(start, end))) {
+      for (let index = start; index < end; index += 1) {
+        runs[index]!.isDisplayMath = true;
+      }
+    }
+    start = end;
+  }
+
+  for (const cluster of clusters) {
+    const isEquationNumber =
+      cluster.end - cluster.start === 1 &&
+      EQUATION_NUMBER_PATTERN.test(runs[cluster.start]!.node.data.trim());
+    if (!isEquationNumber) continue;
+    for (let previous = cluster.start - 1; previous >= 0; previous -= 1) {
+      const previousRun = runs[previous]!;
+      const numberRun = runs[cluster.start]!;
+      const lineHeight = Math.max(previousRun.rect.height, numberRun.rect.height);
+      const previousCenter = previousRun.rect.top + previousRun.rect.height / 2;
+      const numberCenter = numberRun.rect.top + numberRun.rect.height / 2;
+      // A multiline formula can place its number a row below the final glyph.
+      // Keep the search local so a reference number cannot attach to a formula
+      // from an earlier paragraph, while allowing the equation layout used by
+      // PDF.js for aligned loss functions.
+      if (Math.abs(previousCenter - numberCenter) > Math.max(30, lineHeight * 3)) break;
+      if (numberCenter < previousCenter - lineHeight * 0.7) continue;
+      if (!previousRun.isDisplayMath) continue;
+      const gapRuns = runs.slice(previous + 1, cluster.start);
+      // PDF.js can split the tail of a formula into a separate glyph cluster
+      // (a subscript, closing punctuation, or a `+ …` term) before the number.
+      // Bridge that small formula-shaped gap, but never bridge a prose clause.
+      if (getPDFProseWordCount(gapRuns) > 1) continue;
+      for (let index = previous + 1; index < cluster.end; index += 1) {
+        runs[index]!.isDisplayMath = true;
+      }
+      break;
+    }
+  }
+};
+
+const getPDFTextRuns = (textLayer: Element): PDFTextRun[] => {
+  const cached = pdfTextRunsCache.get(textLayer);
+  if (
+    cached &&
+    cached.firstChild === textLayer.firstChild &&
+    cached.lastChild === textLayer.lastChild
+  ) {
+    return cached.runs;
+  }
+  const doc = textLayer.ownerDocument;
+  const walker = doc.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => {
+      if (!node.textContent?.trim()) return NodeFilter.FILTER_REJECT;
+      return node.parentElement?.closest('span')
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT;
+    },
+  });
+  const runs: PDFTextRun[] = [];
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const node = current as Text;
+    const span = node.parentElement?.closest('span');
+    if (!span) continue;
+    const rect = span.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    runs.push({ node, rect, isDisplayMath: false });
+  }
+  markPDFDisplayMathRuns(runs);
+  pdfTextRunsCache.set(textLayer, {
+    firstChild: textLayer.firstChild,
+    lastChild: textLayer.lastChild,
+    runs,
+  });
+  return runs;
+};
+
+// PDF.js emits one absolutely positioned span per text item, with no paragraph
+// wrapper and often no whitespace between adjacent items. Consecutive visible
+// runs belong to one reading block only when they remain on the same line or
+// the next overlapping column line. This keeps title/author, figure, and the
+// second paper column out of the sentence beneath the cursor.
+const arePDFRunsConnected = (previous: PDFTextRun, next: PDFTextRun): boolean => {
+  const lineHeight = Math.max(previous.rect.height, next.rect.height);
+  const smallerHeight = Math.min(previous.rect.height, next.rect.height);
+  const centerDelta = Math.abs(
+    previous.rect.top + previous.rect.height / 2 - (next.rect.top + next.rect.height / 2),
+  );
+  const horizontalOverlap =
+    next.rect.left < previous.rect.right && next.rect.right > previous.rect.left;
+  if (centerDelta <= lineHeight * 0.65) {
+    const horizontalGap = next.rect.left - previous.rect.right;
+    // A normal word gap is small relative to its glyph height. A larger gap on
+    // the same baseline is usually the gutter between paper columns, an axis
+    // label, or another independently positioned PDF fragment.
+    return horizontalGap <= Math.max(12, lineHeight * 1.4) && next.rect.right > previous.rect.left;
+  }
+  // A larger, short heading immediately above a body paragraph is a distinct
+  // block even when its baseline happens to be only one-and-a-half lines away.
+  if (lineHeight > smallerHeight * 1.1 && centerDelta > Math.max(16, smallerHeight * 1.5)) {
+    return false;
+  }
+  // A PDF line can finish with a short right-aligned fragment while the next
+  // line starts again at the column's left edge. Those rectangles do not
+  // overlap, even though they are consecutive lines of one paragraph (for
+  // example, a hyphenated "parame-" / "ters" explanation beneath an equation).
+  // Moving left while the previous fragment reaches materially farther right
+  // is a normal line wrap; a jump right is more likely the next paper column.
+  const wrapsToColumnStart =
+    next.rect.left <= previous.rect.left + lineHeight * 0.5 &&
+    previous.rect.right > next.rect.right + lineHeight * 0.5;
+  return centerDelta <= Math.max(20, lineHeight * 1.8) && (horizontalOverlap || wrapsToColumnStart);
+};
+
+const needsPDFSpace = (previous: string, next: string): boolean => {
+  if (!previous || !next || /\s$/.test(previous) || /^\s/.test(next)) return false;
+  if (/[-‐‑]/.test(previous.at(-1) ?? '')) return false;
+  if (/^[,.;:!?%\)\]\}]/.test(next)) return false;
+  return true;
+};
+
+const getPDFTextSource = (textLayer: Element, caret: TextPosition): SentenceTextSource | null => {
+  const runs = getPDFTextRuns(textLayer);
+  const targetIndex = runs.findIndex((run) => run.node === caret.node);
+  if (targetIndex === -1) return null;
+
+  let start = targetIndex;
+  let end = targetIndex;
+  if (runs[targetIndex]!.isDisplayMath) {
+    // A display equation is its own hover target. Its number may be far to
+    // the right, beyond the ordinary word-gap threshold, so include every
+    // neighbouring formula run from the same PDF text sequence.
+    while (start > 0 && runs[start - 1]!.isDisplayMath) start -= 1;
+    while (end < runs.length - 1 && runs[end + 1]!.isDisplayMath) end += 1;
+  } else {
+    while (
+      start > 0 &&
+      !runs[start - 1]!.isDisplayMath &&
+      arePDFRunsConnected(runs[start - 1]!, runs[start]!)
+    ) {
+      start -= 1;
+    }
+    while (
+      end < runs.length - 1 &&
+      !runs[end + 1]!.isDisplayMath &&
+      arePDFRunsConnected(runs[end]!, runs[end + 1]!)
+    ) {
+      end += 1;
+    }
+  }
+
+  const pieces: TextPiece[] = [];
+  let text = '';
+  let caretOffset = 0;
+  let previous = '';
+  for (const run of runs.slice(start, end + 1)) {
+    if (needsPDFSpace(previous, run.node.data)) text += ' ';
+    const pieceStart = text.length;
+    text += run.node.data;
+    pieces.push({ node: run.node, offset: 0, start: pieceStart, end: text.length });
+    if (run.node === caret.node) caretOffset = pieceStart + caret.offset;
+    previous = run.node.data;
+  }
+  return {
+    text,
+    caretOffset,
+    positionAt: (offset) => getPositionAt(pieces, offset),
+    isDisplayMath: runs[targetIndex]!.isDisplayMath,
+  };
+};
+
+type SentenceSegment = {
+  index: number;
+  segment: string;
+};
+
+// ICU correctly handles most prose, but it intentionally exposes a boundary
+// after title/reference abbreviations such as "Dr.". In technical papers that
+// makes a hover over the person's name highlight only the title. Merge the
+// small, unambiguous set that commonly occurs in scholarly PDFs.
+const endsWithInlineAbbreviation = (text: string): boolean =>
+  /\b(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|fig|eq|ref|sec|no|vs)\.\s*$/iu.test(text) ||
+  /\b(?:e|i)\.(?:g|e)\.\s*$/iu.test(text);
+
+const mergeAbbreviatedSentenceSegments = (segments: SentenceSegment[]): SentenceSegment[] => {
+  const merged: SentenceSegment[] = [];
+  for (const current of segments) {
+    const previous = merged.at(-1);
+    if (previous && endsWithInlineAbbreviation(previous.segment)) {
+      previous.segment += current.segment;
+    } else {
+      merged.push({ ...current });
+    }
+  }
+  return merged;
+};
+
+const getSentenceRangeFromTextPosition = (doc: Document, caret: TextPosition): Range | null => {
+  if (typeof Intl === 'undefined' || !Intl.Segmenter) return null;
+  const block = caret.node.parentElement?.closest(SENTENCE_BLOCK_SELECTOR) ?? doc.body;
+  if (!block) return null;
+  const source = block.classList.contains('textLayer')
+    ? getPDFTextSource(block, caret)
+    : getTextSource(getSentenceTextNodes(block), caret);
+  if (!source?.text.trim()) return null;
+
+  let start = 0;
+  let end = source.text.length;
+  if (!source.isDisplayMath) {
+    const language = block.closest('[lang]')?.getAttribute('lang') || undefined;
+    const segmenter = new Intl.Segmenter(language, { granularity: 'sentence' });
+    const segments = mergeAbbreviatedSentenceSegments(
+      Array.from(segmenter.segment(source.text), ({ index, segment }) => ({ index, segment })),
+    );
+    const segment =
+      segments.find(({ index, segment: value }) => {
+        const segmentEnd = index + value.length;
+        return source.caretOffset >= index && source.caretOffset < segmentEnd;
+      }) ?? segments.at(-1);
+    if (!segment) return null;
+    const leadingWhitespace = segment.segment.length - segment.segment.trimStart().length;
+    const trailingWhitespace = segment.segment.length - segment.segment.trimEnd().length;
+    start = segment.index + leadingWhitespace;
+    end = segment.index + segment.segment.length - trailingWhitespace;
+  }
+  if (start >= end) return null;
+  const startPosition = source.positionAt(start);
+  const endPosition = source.positionAt(end);
+  if (!startPosition || !endPosition) return null;
+
+  const range = doc.createRange();
+  range.setStart(startPosition.node, startPosition.offset);
+  range.setEnd(endPosition.node, endPosition.offset);
+  return range.collapsed ? null : range;
+};
+
+/**
+ * Return the sentence under a document-coordinate point without changing the
+ * browser selection. Text is collected from the closest readable block, so an
+ * EPUB sentence can cross inline markup and a PDF text-layer sentence can span
+ * its positioned glyph nodes.
+ */
+export const getSentenceRangeFromPoint = (doc: Document, x: number, y: number): Range | null => {
+  const caret = getTextPositionFromPoint(doc, x, y);
+  return caret ? getSentenceRangeFromTextPosition(doc, caret) : null;
+};
+
+const getTextPositionFromRange = (range: Range): TextPosition | null => {
+  if (range.startContainer.nodeType === Node.TEXT_NODE) {
+    return { node: range.startContainer as Text, offset: range.startOffset };
+  }
+
+  const container = range.startContainer as Element;
+  const child = container.childNodes[range.startOffset] ?? container.lastChild;
+  if (!child) return null;
+  if (child.nodeType === Node.TEXT_NODE) {
+    return { node: child as Text, offset: 0 };
+  }
+  const walker = container.ownerDocument.createTreeWalker(child, NodeFilter.SHOW_TEXT);
+  const text = walker.nextNode() as Text | null;
+  return text ? { node: text, offset: 0 } : null;
+};
+
+/**
+ * Resolves the complete sentence containing a text selection. This shares the
+ * same sentence segmentation used by the hover highlight, but survives after
+ * the hover overlay is cleared for a native drag selection.
+ */
+export const getSentenceRangeFromRange = (range: Range): Range | null => {
+  const caret = getTextPositionFromRange(range);
+  const doc = range.startContainer.ownerDocument;
+  return caret && doc ? getSentenceRangeFromTextPosition(doc, caret) : null;
+};
+
 // --- Android hyphenation selection-bounds bug (issue #1553) -----------------
 //
 // Blink's `LayoutSelection::ComputePaintingSelectionStateForCursor` compares
@@ -805,4 +1256,40 @@ export const getTextFromRange = (range: Range, rejectTags: string[] = []): strin
   }
 
   return text;
+};
+
+const CONTEXT_PARAGRAPH_SELECTOR = [
+  'p',
+  'li',
+  'blockquote',
+  'figcaption',
+  'caption',
+  'td',
+  'th',
+  'pre',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+].join(', ');
+
+/**
+ * Returns the semantic paragraph containing a selection. EPUBs generally use
+ * one of the block elements in {@link CONTEXT_PARAGRAPH_SELECTOR}; when they
+ * do not (including PDF text layers), retain the selected text as a safe,
+ * bounded fallback rather than treating an entire page as one paragraph.
+ */
+export const getContextParagraphText = (range: Range): string => {
+  const startElement =
+    range.startContainer.nodeType === Node.ELEMENT_NODE
+      ? (range.startContainer as Element)
+      : range.startContainer.parentElement;
+  const paragraph = startElement?.closest(CONTEXT_PARAGRAPH_SELECTOR);
+  if (!paragraph) return getTextFromRange(range, ['rt', 'rp']).trim();
+
+  const paragraphRange = paragraph.ownerDocument.createRange();
+  paragraphRange.selectNodeContents(paragraph);
+  return getTextFromRange(paragraphRange, ['rt', 'rp']).trim();
 };

@@ -19,7 +19,21 @@ export interface TranslationProvider {
     targetLang: string,
     token?: string | null,
     useCache?: boolean,
+    apiKey?: string,
   ) => Promise<string[]>;
+  /**
+   * Optional single-text streaming translation. Providers that do not expose
+   * this method continue to use the regular buffered translation path.
+   */
+  translateStream?: (
+    text: string,
+    sourceLang: string,
+    targetLang: string,
+    onUpdate: (translation: string) => void,
+    token?: string | null,
+    useCache?: boolean,
+    apiKey?: string,
+  ) => Promise<string>;
 }
 
 export interface TranslationCache {
@@ -30,6 +44,8 @@ export interface UseTranslatorOptions {
   provider?: TranslatorName;
   sourceLang?: string;
   targetLang?: string;
+  /** Optional user-supplied credential for providers that require their own API key. */
+  apiKey?: string;
   enablePolishing?: boolean;
   enablePreprocessing?: boolean;
 }

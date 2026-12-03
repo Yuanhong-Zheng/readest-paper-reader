@@ -102,7 +102,7 @@ const finalizeTelemetryDecision = ({
 };
 
 const Providers = ({ children }: { children: React.ReactNode }) => {
-  const { envConfig, appService } = useEnv();
+  const { envConfig, appService, appServiceError } = useEnv();
   const { applyUILanguage } = useSettingsStore();
   const { applyBackgroundTexture } = useBackgroundTexture();
   const { applyEinkMode } = useEinkMode();
@@ -218,7 +218,16 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   // Make sure appService is available in all children components
-  if (!appService) return;
+  if (!appService) {
+    if (process.env['NODE_ENV'] === 'development' && appServiceError) {
+      return (
+        <pre className='m-4 whitespace-pre-wrap break-words rounded-box bg-error/15 p-4 text-error'>
+          {`Native service initialization failed:\n${appServiceError}`}
+        </pre>
+      );
+    }
+    return;
+  }
 
   // App-lock gate. While the lock store is uninitialized we render
   // nothing — without this guard the library would flash on screen

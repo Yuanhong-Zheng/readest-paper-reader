@@ -13,6 +13,7 @@ import { enableReplicaAutoPersist } from '@/services/sync/replicaPersist';
 interface EnvContextType {
   envConfig: EnvConfigType;
   appService: AppService | null;
+  appServiceError: string | null;
 }
 
 const EnvContext = createContext<EnvContextType | undefined>(undefined);
@@ -20,26 +21,33 @@ const EnvContext = createContext<EnvContextType | undefined>(undefined);
 export const EnvProvider = ({ children }: { children: ReactNode }) => {
   const [envConfig] = useState<EnvConfigType>(env);
   const [appService, setAppService] = useState<AppService | null>(null);
+  const [appServiceError, setAppServiceError] = useState<string | null>(null);
 
   React.useEffect(() => {
     bootstrapReplicaAdapters();
     enableReplicaAutoPersist(envConfig);
-    envConfig.getAppService().then(async (service) => {
-      setAppService(service);
-      try {
-        const settings = await service.loadSettings();
-        if (settings.replicaDeviceId) {
-          const ctx = initReplicaSync({
-            deviceId: settings.replicaDeviceId,
-            cursorStore: createSettingsCursorStore(service),
-          });
-          ctx.manager.startAutoSync();
-          startReplicaTransferIntegration(service);
+    envConfig
+      .getAppService()
+      .then(async (service) => {
+        setAppService(service);
+        try {
+          const settings = await service.loadSettings();
+          if (settings.replicaDeviceId) {
+            const ctx = initReplicaSync({
+              deviceId: settings.replicaDeviceId,
+              cursorStore: createSettingsCursorStore(service),
+            });
+            ctx.manager.startAutoSync();
+            startReplicaTransferIntegration(service);
+          }
+        } catch (err) {
+          console.warn('replica sync init failed', err);
         }
-      } catch (err) {
-        console.warn('replica sync init failed', err);
-      }
-    });
+      })
+      .catch((err: unknown) => {
+        console.error('native app service init failed', err);
+        setAppServiceError(err instanceof Error ? err.message : String(err));
+      });
     window.addEventListener('error', (e) => {
       if (e.message === 'ResizeObserver loop limit exceeded') {
         e.stopImmediatePropagation();
@@ -50,7 +58,10 @@ export const EnvProvider = ({ children }: { children: ReactNode }) => {
     });
   }, [envConfig]);
 
-  const value = useMemo(() => ({ envConfig, appService }), [envConfig, appService]);
+  const value = useMemo(
+    () => ({ envConfig, appService, appServiceError }),
+    [envConfig, appService, appServiceError],
+  );
   return <EnvContext.Provider value={value}>{children}</EnvContext.Provider>;
 };
 

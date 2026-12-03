@@ -59,10 +59,11 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { translate, translators } = useTranslator({
+  const { translate, translateStream, translators } = useTranslator({
     provider,
     sourceLang,
     targetLang,
+    apiKey: settings.lingDongApiKey,
   } as UseTranslatorOptions);
 
   const handleSourceLangChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
@@ -105,8 +106,10 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
 
       try {
         const input = text.replaceAll('\n', '').trim();
-        const result = await translate([input]);
-        const translatedText = result[0];
+        const translatedText =
+          provider === 'local-hy-mt'
+            ? await translateStream(input, setTranslation)
+            : (await translate([input]))[0];
         const detectedSource = null;
 
         if (!translatedText) {
@@ -187,7 +190,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
               ]}
             />
           </div>
-          {loading ? (
+          {loading && !translation ? (
             <p className='text-base italic text-gray-500'>{_('Loading...')}</p>
           ) : (
             <div>

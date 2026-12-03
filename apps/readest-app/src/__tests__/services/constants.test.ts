@@ -445,7 +445,7 @@ describe('services/constants', () => {
     });
 
     it('has boolean layout flags', () => {
-      expect(typeof DEFAULT_BOOK_LAYOUT.scrolled).toBe('boolean');
+      expect(DEFAULT_BOOK_LAYOUT.scrolled).toBe(true);
       expect(typeof DEFAULT_BOOK_LAYOUT.noContinuousScroll).toBe('boolean');
       expect(typeof DEFAULT_BOOK_LAYOUT.disableClick).toBe('boolean');
       expect(typeof DEFAULT_BOOK_LAYOUT.fullscreenClickArea).toBe('boolean');
